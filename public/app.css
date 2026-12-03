@@ -1881,3 +1881,71 @@ body.keyboard-open .pad-line { display: none; }
   .note-col.qual-preview .neume { color: var(--neume-color) !important; }
   .note-col.cursor::after { display: none !important; }
 }
+
+/* ==========================================================================
+   Floating controls (the Float button, instead of the pad): the selected
+   note takes the swipes, the pad's toggles sit around it, and the pad's
+   room goes back to the score
+   ========================================================================== */
+body.float-mode #pad { display: none; }
+/* The float's ring marks the selected note */
+body.float-mode .note-col.selected { outline: none; }
+.float[hidden],
+body.lyric-mode .float,
+body.keyboard-open .float { display: none; }
+.float {
+  position: absolute;
+  inset: 0 auto auto 0;
+  width: 0;
+  height: 0;
+  z-index: 6;
+}
+@media print { .float { display: none !important; } }
+/* The note itself: a ring in the mode's colour, owning every gesture on it */
+.float-hit {
+  position: absolute;
+  border-radius: 10px;
+  box-shadow: 0 0 0 2px var(--accent);
+  touch-action: none;
+  cursor: grab;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.float.time-mode .float-hit { box-shadow: 0 0 0 2.5px var(--quant); }
+.float.quality-mode .float-hit { box-shadow: 0 0 0 2.5px var(--qual); }
+.float.accidental-mode .float-hit { box-shadow: 0 0 0 2.5px var(--acc); }
+/* A row of pills above the note, and one below */
+.float-row {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.float-row .pad-mode {
+  position: static;
+  inset: auto;
+  transform: none;
+  min-height: 34px;
+  min-width: 38px;
+  padding: 0 0.5rem;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.14);
+}
+.float-row .pad-combine { min-height: 34px; }
+.float-row .pad-combine[hidden] { display: none; }
+.float-row .pad-info {
+  gap: 0.35rem;
+  padding: 0.3rem 0.6rem;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--hair);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.1);
+}
+.float-row .pad-value { font-size: 12px; }
+.float-row .pad-note { font-size: 14px; }
+.float-row .pad-info:has(.pad-value:empty):has(.pad-note:empty) { display: none; }
+/* Pad gone: the bar is Back / Next over the buttons, and the score can be
+   scrolled up so the line being written sits under the thumb */
+body.float-mode #score-area { padding-bottom: 40vh; padding-bottom: 40dvh; }
