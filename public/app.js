@@ -354,6 +354,7 @@ function restLabel(el) {
 // ============================================================================
 
 function isBottomSupport(glyphName) {
+  if (/^diesis\d$/.test(glyphName)) return true;
   if (glyphName.includes('Below') || glyphName.includes('Bottom')) return true;
   if (['apli', 'dipli', 'tripli', 'tetrapli', 'koronis'].includes(glyphName)) return true;
   if (glyphName.startsWith('leimma')) return true;
@@ -537,6 +538,22 @@ function initPaletteGrid() {
       return;
     }
 
+    // A sharp or flat (diesis, yfesis) goes on the note in focus, or on the
+    // note before a blank spot; it is never a symbol of its own
+    if (isAccidental(glyphName)) {
+      const el = score.elements[selectedIdx >= 0 ? selectedIdx : cursorPos - 1];
+      if (!el || el.type !== 'note') {
+        toast('Select a note for the sharp or flat');
+        return;
+      }
+      pushHistory();
+      if (el === placeholderEl) keepPlaceholder();
+      el.accidental = el.accidental === glyphName ? null : glyphName;
+      reanalyze();
+      render();
+      return;
+    }
+
     // If a neume is selected and this is a support category, add as modifier
     if (selectedIdx >= 0 && score.elements[selectedIdx]?.type === 'note'
         && ['temporal', 'quality', 'fthores'].includes(currentCategory)) {
@@ -620,7 +637,6 @@ function getSupportGlyphs(el) {
 
   // Time signs and vocalExpression are drawn inline with the neume (neumeRun)
   addGlyph(el.fthora);
-  addGlyph(el.accidental);
 
   return { above: above.join(''), below: below.join('') };
 }
@@ -750,7 +766,9 @@ function neumeRun(el) {
   const mark = (name) => (name && glyphnames[name] ? codepointToChar(glyphnames[name].codepoint) : '');
   // Time signs are zero-width marks the font attaches to the neume
   // (mark-to-base), so they go straight after it in the same text run
-  const base = getNeumeChar(el) + mark(el.timeNeume) + mark(el.gorgonNeume);
+  // A sharp or flat (diesis, yfesis) is a mark too: on its own, in a span
+  // of its own, Safari draws nothing
+  const base = getNeumeChar(el) + mark(el.timeNeume) + mark(el.gorgonNeume) + mark(el.accidental);
   const q = el.vocalExpression;
   if (!q || !glyphnames[q]) return base;
   const qc = mark(q);
@@ -760,11 +778,12 @@ function neumeRun(el) {
 // Room for the signs drawn with the neume: above (klasma, gorgon) and below
 // (apli, dipli, quality marks)
 function neumeClasses(el) {
-  const time = [el.timeNeume, el.gorgonNeume].filter(n => n && glyphnames[n]);
+  const time = [el.timeNeume, el.gorgonNeume, el.accidental].filter(n => n && glyphnames[n]);
   const above = time.some(n => !isBottomSupport(n));
   const below = time.some(n => isBottomSupport(n))
     || (el.vocalExpression && el.vocalExpression !== 'vareia');
-  return `${above ? ' has-above' : ''}${below ? ' has-quality' : ''}`;
+  const accBelow = el.accidental && glyphnames[el.accidental] && isBottomSupport(el.accidental);
+  return `${above ? ' has-above' : ''}${below ? ' has-quality' : ''}${accBelow ? ' has-acc-below' : ''}`;
 }
 
 // Neume with all its signs, for the pad (above / run / below)
@@ -1401,7 +1420,27 @@ const MAX_VALUE = 14;
 let padMode = 'quantity';
 // Qual. from a long press is for one note; from its button it stays on
 let qualOnce = false;
-const PAD_MODE_BUTTONS = { time: 'pad-quant', quality: 'pad-qual' };
+const PAD_MODE_BUTTONS = { time: 'pad-quant', quality: 'pad-qual', accidental: 'pad-acc' };
+
+// Sharps and flats on the pad (the ♯♭ toggle): one ladder from yfesis 8
+// (lowest) through none to diesis 8, so a swipe up raises, down lowers
+const ACCIDENTALS = ['yfesis8', 'yfesis6', 'yfesis4', 'yfesis2', null, 'diesis2', 'diesis4', 'diesis6', 'diesis8'];
+const isAccidental = (name) => /^(diesis|yfesis)/.test(name || '');
+function accidentalLabel(name) {
+  if (!name) return 'No sharp or flat';
+  const m = name.match(/^(diesis|yfesis)(\d|Geniki(Above|Below))$/);
+  if (!m) return name;
+  const kind = m[1] === 'diesis' ? 'Diesis' : 'Yfesis';
+  return m[2].startsWith('Geniki') ? `${kind} geniki` : `${kind} ${m[2]}`;
+}
+function accidentalStep(el, dir) {
+  const i = ACCIDENTALS.indexOf(el.accidental || null);
+  // A general (geniki) sign starts from none
+  const from = i < 0 ? ACCIDENTALS.indexOf(null) : i;
+  const next = from + dir;
+  if (next < 0 || next >= ACCIDENTALS.length) return undefined;
+  return ACCIDENTALS[next];
+}
 
 // Quality signs in the order a swipe up offers them (none first)
 const QUALITY_SIGNS = ['psifiston', 'vareia', 'omalon', 'antikenoma', 'heteron', 'endofonon'];
@@ -2009,6 +2048,7 @@ function initComposePad() {
   const nextMode = {
     'pad-quant': () => (padMode === 'time' ? 'quantity' : 'time'),
     'pad-qual': () => (padMode === 'quality' ? 'quantity' : 'quality'),
+    'pad-acc': () => (padMode === 'accidental' ? 'quantity' : 'accidental'),
   };
   for (const [id, next] of Object.entries(nextMode)) {
     const btn = document.getElementById(id);
@@ -2085,6 +2125,12 @@ function initComposePad() {
         pushHistory();
         if (el === placeholderEl) keepPlaceholder();
         setQuality(el, options[next]);
+      } else if (el.type === 'note' && padMode === 'accidental') {
+        const next = accidentalStep(el, dir);
+        if (next === undefined) return;
+        pushHistory();
+        if (el === placeholderEl) keepPlaceholder();
+        el.accidental = next;
       } else if (el.type === 'note' && padMode === 'time') {
         const step = timeStep(el, dir);
         if (!step) return;
@@ -2275,6 +2321,22 @@ function stackIcon(top, bottom) {
   return { url: `url(${c.toDataURL()})`, ratio: c.width / c.height, canvas: c };
 }
 
+// Signs side by side, centred on one line (the ♯♭ button: diesis, yfesis)
+function rowIcon(icons, gap = 14) {
+  if (icons.some(t => !t)) return null;
+  const h = Math.max(...icons.map(t => t.canvas.height));
+  const c = document.createElement('canvas');
+  c.width = Math.ceil(icons.reduce((w, t) => w + t.canvas.width, 0) + gap * (icons.length - 1));
+  c.height = h;
+  const ctx = c.getContext('2d');
+  let x = 0;
+  for (const t of icons) {
+    ctx.drawImage(t.canvas, x, (h - t.canvas.height) / 2);
+    x += t.canvas.width + gap;
+  }
+  return { url: `url(${c.toDataURL()})`, ratio: c.width / c.height, canvas: c };
+}
+
 function drawQuantIcons() {
   const ch = (name) => (glyphnames[name] ? codepointToChar(glyphnames[name].codepoint) : '');
   const draw = () => {
@@ -2282,9 +2344,14 @@ function drawQuantIcons() {
     const sign = (name) => (ch(name) && base ? glyphIcon(base + ch(name), base) : null);
     const stack = document.querySelector('#pad-quant .quant-stack');
     if (stack) setIcon(stack, stackIcon([sign('gorgonAbove'), sign('klasmaAbove')], sign('tripli')), 15);
+    const acc = document.querySelector('#pad-acc .acc-glyph');
+    if (acc && base) setIcon(acc, rowIcon([sign('diesis2'), sign('yfesis2')]), 18);
     const petasti = ch('petasti');
     const q = document.querySelector('#pad-qual .qual-glyph');
     if (petasti && q) setIcon(q, glyphIcon(petasti), 15);
+    const qualBtn = document.getElementById('pad-qual');
+    const accBtn = document.getElementById('pad-acc');
+    if (qualBtn?.offsetWidth && accBtn) accBtn.style.right = `calc(0.6rem + ${qualBtn.offsetWidth + 8}px)`;
     renderPadMartyria();
   };
   document.fonts?.load('96px Neanes').then(draw, draw);
@@ -2305,6 +2372,7 @@ function renderPadInner() {
   pad.classList.toggle('martyria-mode', padMode === 'martyria');
   pad.classList.toggle('quality-mode', padMode === 'quality');
   pad.classList.toggle('time-mode', padMode === 'time');
+  pad.classList.toggle('accidental-mode', padMode === 'accidental');
   glyphEl.classList.remove('martyria');
   renderPadCombine();
   renderPadMartyria();
@@ -2322,6 +2390,18 @@ function renderPadInner() {
     noteEl.classList.toggle('warn', a?.warnings?.length > 0);
     const up = i < options.length - 1 ? `↑ ${label(options[i + 1])}` : '';
     const down = i > 0 ? `↓ ${label(options[i - 1])}` : '';
+    hintEl.textContent = [up, down, 'Tap to commit'].filter(Boolean).join(' · ');
+  } else if (el && el.type === 'note' && padMode === 'accidental') {
+    const a = analysisResult[selectedIdx];
+    const upStep = accidentalStep(el, 1);
+    const downStep = accidentalStep(el, -1);
+    pad.classList.remove('empty');
+    glyphEl.innerHTML = noteGlyphHtml(el);
+    valueEl.textContent = accidentalLabel(el.accidental);
+    noteEl.textContent = a?.noteName || '';
+    noteEl.classList.toggle('warn', a?.warnings?.length > 0);
+    const up = upStep !== undefined ? `↑ ${upStep ? accidentalLabel(upStep) : 'none'}` : '';
+    const down = downStep !== undefined ? `↓ ${downStep ? accidentalLabel(downStep) : 'none'}` : '';
     hintEl.textContent = [up, down, 'Tap to commit'].filter(Boolean).join(' · ');
   } else if (el && el.type === 'note' && padMode === 'time') {
     const a = analysisResult[selectedIdx];
@@ -2362,8 +2442,8 @@ function renderPadInner() {
     noteEl.classList.toggle('warn', a?.warnings?.length > 0);
     const up = options[i + 1] ? `↑ ${noteNameOf(options[i + 1].value)}` : '';
     const down = i > 0 ? `↓ ${noteNameOf(options[i - 1].value)}` : '';
-    hintEl.textContent = padMode === 'quality' || padMode === 'time'
-      ? `${padMode === 'time' ? 'Quant.' : 'Quality'} signs go on notes · Tap to commit`
+    hintEl.textContent = padMode === 'quality' || padMode === 'time' || padMode === 'accidental'
+      ? `${{ time: 'Quant.', quality: 'Quality', accidental: 'Sharps and flats' }[padMode]} go on notes · Tap to commit`
       : [up, down, 'Tap to commit'].filter(Boolean).join(' · ');
   } else if (el && el.type === 'rest') {
     const i = restBeats(el) - 1;
