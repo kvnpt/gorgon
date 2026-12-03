@@ -30,6 +30,17 @@
     // PDF can be sent there (lib/whatsapp.js). Empty turns that off.
     "WHATSAPP_NUMBER": "15551549124"
   },
+  // A scan's PDF sent on WhatsApp is cut into lines and read here, with the
+  // page closed or open (lib/scanjobs.js). Each message is a page to cut or a
+  // job's lines to read; one at a time (a page is tens of MB, and a Worker
+  // has 128), never retried (a read tried again is paid for again). Create
+  // the queue before the first deploy that names it:
+  // `npx wrangler queues create gorgon-scans`. Without it, the PDF waits for
+  // the editor as before.
+  "queues": {
+    "producers": [{ "binding": "SCANS", "queue": "gorgon-scans" }],
+    "consumers": [{ "queue": "gorgon-scans", "max_batch_size": 1, "max_batch_timeout": 0, "max_retries": 0, "max_concurrency": 1 }]
+  },
   // A zone route, not a custom domain: gorgon.orthodoxy.au already has a
   // proxied DNS record, and this more specific pattern takes precedence over
   // the agora Worker's *.orthodoxy.au/* route.

@@ -12,6 +12,7 @@ import martyriaRules from './data/theory/martyria-rules.json';
 import attractions from './data/theory/attractions.json';
 import { handleAccount, handleLogin, handleShared, readShared, readPreview } from './lib/documents.js';
 import { handleTicket } from './lib/whatsapp.js';
+import { consumeScan } from './lib/scanjobs.js';
 
 // Agora's WhatsApp webhook hands scan PDFs over through this (service binding)
 export { GorgonWhatsApp } from './lib/whatsapp.js';
@@ -67,6 +68,16 @@ export default {
     }
 
     return env.ASSETS.fetch(request);
+  },
+
+  // A scan's PDF sent on WhatsApp, cut and read with nobody watching
+  // (lib/scanjobs.js): one message at a time, each acknowledged whatever
+  // happened, since a read tried again would be paid for again.
+  async queue(batch, env) {
+    for (const msg of batch.messages) {
+      await consumeScan(env, msg.body);
+      msg.ack();
+    }
   },
 };
 
