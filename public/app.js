@@ -2224,8 +2224,25 @@ function initComposePad() {
     },
   };
   attachPad(pad, handlers);
-  // Floating controls: the same gestures, on the selected note itself
-  attachPad(document.getElementById('float-hit'), handlers);
+  // Floating controls: the same gestures, on the selected note itself,
+  // except that a tap on a note opens its words (Kevin), as a second tap on
+  // a selected note does with the pad. The words open from the click, so
+  // iPhone brings the keyboard up.
+  const hit = document.getElementById('float-hit');
+  let tapWords = false;
+  attachPad(hit, {
+    ...handlers,
+    onTap() {
+      const el = selectedIdx >= 0 ? score.elements[selectedIdx] : null;
+      if (el?.type === 'note') { tapWords = true; return; }
+      handlers.onTap();
+    },
+  });
+  hit.addEventListener('click', () => {
+    if (!tapWords) return;
+    tapWords = false;
+    if (selectedIdx >= 0 && score.elements[selectedIdx]?.type === 'note') enterLyricMode(selectedIdx);
+  });
   initControls();
 }
 
