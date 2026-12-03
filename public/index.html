@@ -54,6 +54,14 @@
       <div id="score-body">
         <!-- Rendered score elements appear here -->
       </div>
+      <!-- Floating controls (instead of the pad): the selected note itself
+           takes the swipes, and the pad's toggles sit around it (app.js
+           moves them here from the pad) -->
+      <div id="float" class="float edit-only" hidden>
+        <div class="float-row float-top"></div>
+        <div id="float-hit" class="float-hit" aria-label="Selected note: swipe up or down to set it, right to lengthen it, left to shorten or combine; tap for the next note; hold for quality signs"></div>
+        <div class="float-row float-bottom"></div>
+      </div>
       <!-- Read only: under the music, the invitation to write in Gorgon -->
       <div id="view-cta" class="view-cta view-only">
         <p>Written in <b>Gorgon</b> — quick notation for the Byzi chanter.</p>
@@ -118,6 +126,7 @@
       <button id="btn-delete" class="action-btn danger">Del</button>
       <button id="btn-lyric" class="action-btn">Lyric</button>
       <button id="btn-palette" class="action-btn" aria-expanded="false">Signs</button>
+      <button id="btn-controls" class="action-btn" aria-pressed="false" title="Floating controls: swipe on the note itself, with the toggles around it, instead of the pad">Float</button>
     </div>
   </div>
 

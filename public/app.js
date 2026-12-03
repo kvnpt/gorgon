@@ -1275,6 +1275,7 @@ function stepRight() {
 }
 
 function scrollSelectionIntoView() {
+  if (floatControls && scrollFloatIntoView()) return;
   const target = document.querySelector('.note-col.selected, .insert-point.active');
   target?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
@@ -2102,7 +2103,7 @@ function initComposePad() {
     });
   }
 
-  attachPad(pad, {
+  const handlers = {
     onTap() {
       if (selectedIdx >= 0) {
         if (!commitAndAdvance()) return;
@@ -2221,7 +2222,133 @@ function initComposePad() {
       haptic();
       render();
     },
+  };
+  attachPad(pad, handlers);
+  // Floating controls: the same gestures, on the selected note itself,
+  // except that a tap on a note opens its words (Kevin), as a second tap on
+  // a selected note does with the pad. The words open from the click, so
+  // iPhone brings the keyboard up.
+  const hit = document.getElementById('float-hit');
+  let tapWords = false;
+  attachPad(hit, {
+    ...handlers,
+    onTap() {
+      const el = selectedIdx >= 0 ? score.elements[selectedIdx] : null;
+      if (el?.type === 'note') { tapWords = true; return; }
+      handlers.onTap();
+    },
   });
+  hit.addEventListener('click', () => {
+    if (!tapWords) return;
+    tapWords = false;
+    if (selectedIdx >= 0 && score.elements[selectedIdx]?.type === 'note') enterLyricMode(selectedIdx);
+  });
+  initControls();
+}
+
+// ============================================================================
+// FLOATING CONTROLS: instead of the pad, the selected note itself takes the
+// swipes, and the pad's toggles (Quant., ♯♭, Qual. above; Combine, the note's
+// value and the martyria button below) sit around it, so the score keeps the
+// screen. The choice is remembered (CONTROLS_KEY).
+// ============================================================================
+
+const CONTROLS_KEY = 'gorgon-controls';
+let floatControls = false;
+
+function initControls() {
+  let saved = null;
+  try { saved = localStorage.getItem(CONTROLS_KEY); } catch (e) { /* private mode */ }
+  setControls(saved === 'float');
+  document.getElementById('btn-controls').addEventListener('click', () => {
+    setControls(!floatControls);
+    try { localStorage.setItem(CONTROLS_KEY, floatControls ? 'float' : 'pad'); } catch (e) { /* not kept */ }
+    haptic();
+    renderPad();
+    scrollSelectionIntoView();
+  });
+  // The note moves when the score reflows (fonts, text size, the window)
+  const body = document.getElementById('score-body');
+  if (window.ResizeObserver) new ResizeObserver(() => placeFloat()).observe(body);
+  window.addEventListener('resize', () => placeFloat());
+}
+
+// Moves the toggles between the pad and the float, so their state and
+// handlers stay one set
+function setControls(on) {
+  floatControls = on;
+  document.body.classList.toggle('float-mode', on);
+  const btn = document.getElementById('btn-controls');
+  btn.textContent = on ? 'Pad' : 'Float';
+  btn.setAttribute('aria-pressed', String(on));
+  btn.title = on
+    ? 'Back to the pad: swipe on the pad, with its toggles in the corners'
+    : 'Floating controls: swipe on the note itself, with the toggles around it, instead of the pad';
+  const pad = document.getElementById('pad');
+  const float = document.getElementById('float');
+  const top = float.querySelector('.float-top');
+  const bottom = float.querySelector('.float-bottom');
+  const get = (id) => document.getElementById(id);
+  const info = pad.querySelector('.pad-info') || float.querySelector('.pad-info');
+  if (on) {
+    top.append(get('pad-quant'), get('pad-acc'), get('pad-qual'));
+    bottom.append(get('pad-combine'), info, get('pad-mart'));
+  } else {
+    get('pad-glyph').after(info);
+    pad.append(get('pad-quant'), get('pad-qual'), get('pad-acc'), get('pad-mart'), get('pad-combine'));
+    placeAccButton();
+  }
+  float.hidden = !on;
+}
+
+// Around the selected note (or the blank spot), in the page's own
+// coordinates, so it scrolls with the score
+function placeFloat() {
+  const float = document.getElementById('float');
+  if (!floatControls) return;
+  const scoreEl = document.getElementById('score');
+  const target = scoreEl.querySelector('#score-body .note-col.selected, #score-body .insert-point.active');
+  if (!target || lyricMode) { float.hidden = true; return; }
+  float.hidden = false;
+  const box = scoreEl.getBoundingClientRect();
+  const r = target.getBoundingClientRect();
+  // The thumb's target: the note's column, never smaller than a fingertip
+  const minW = 56;
+  const minH = 56;
+  const w = Math.max(r.width + 8, minW);
+  const h = Math.max(r.height + 4, minH);
+  const cx = r.left + r.width / 2 - box.left;
+  const cy = r.top + r.height / 2 - box.top;
+  const hit = document.getElementById('float-hit');
+  hit.style.left = `${cx - w / 2}px`;
+  hit.style.top = `${cy - h / 2}px`;
+  hit.style.width = `${w}px`;
+  hit.style.height = `${h}px`;
+  // The rows above and below, centred on the note but kept on the page
+  const gap = 6;
+  for (const [row, above] of [[float.querySelector('.float-top'), true], [float.querySelector('.float-bottom'), false]]) {
+    const rw = row.offsetWidth;
+    const left = Math.max(4, Math.min(box.width - rw - 4, cx - rw / 2));
+    row.style.left = `${left}px`;
+    row.style.top = above
+      ? `${cy - h / 2 - gap - row.offsetHeight}px`
+      : `${cy + h / 2 + gap}px`;
+  }
+}
+
+// The whole float (rows and note) brought into view, clear of the pad bar
+function scrollFloatIntoView() {
+  const float = document.getElementById('float');
+  if (float.hidden) return false;
+  const area = document.getElementById('score-area');
+  const a = area.getBoundingClientRect();
+  const rows = [...float.querySelectorAll('.float-row, .float-hit')].map(e => e.getBoundingClientRect());
+  const top = Math.min(...rows.map(r => r.top));
+  const bottom = Math.max(...rows.map(r => r.bottom));
+  const room = 64;                 // Back / Next float over the foot
+  if (top < a.top + 8) area.scrollTop -= a.top + 8 - top;
+  else if (bottom > a.bottom - room) area.scrollTop += bottom - (a.bottom - room);
+  return true;
 }
 
 // Where the martyria button would put its martyria: in place of the pending
@@ -2349,17 +2476,26 @@ function drawQuantIcons() {
     const petasti = ch('petasti');
     const q = document.querySelector('#pad-qual .qual-glyph');
     if (petasti && q) setIcon(q, glyphIcon(petasti), 15);
-    const qualBtn = document.getElementById('pad-qual');
-    const accBtn = document.getElementById('pad-acc');
-    if (qualBtn?.offsetWidth && accBtn) accBtn.style.right = `calc(0.6rem + ${qualBtn.offsetWidth + 8}px)`;
+    placeAccButton();
     renderPadMartyria();
+    placeFloat();
   };
   document.fonts?.load('96px Neanes').then(draw, draw);
+}
+
+// ♯♭ just left of Qual. on the pad (Qual.'s width comes from its icon)
+function placeAccButton() {
+  const qualBtn = document.getElementById('pad-qual');
+  const accBtn = document.getElementById('pad-acc');
+  if (qualBtn?.offsetWidth && accBtn) accBtn.style.right = `calc(0.6rem + ${qualBtn.offsetWidth + 8}px)`;
 }
 
 function renderPad() {
   renderPadInner();
   markHintSteps();
+  const float = document.getElementById('float');
+  for (const m of ['quality', 'time', 'accidental']) float.classList.toggle(`${m}-mode`, padMode === m);
+  placeFloat();
 }
 
 function renderPadInner() {
