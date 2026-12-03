@@ -11,7 +11,9 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.8.0",
-    "express": "^4.21.0"
+    "express": "^4.21.0",
+    "jpeg-js": "^0.4.4",
+    "unpdf": "^2.2.3"
   },
   "license": "GPL-3.0"
 }

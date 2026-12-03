@@ -2937,7 +2937,7 @@ const readable = (k) => !score.scan?.lines?.[k]?.heading && lineEmpty(k);
 // The per-line button: Read on an empty line of music once reading is on;
 // Checked on a line Claude wrote, until it is tapped
 function readOffer(k) {
-  if (readingLines.has(k)) return 'busy';
+  if (readingLines.has(k) || serverReading.has(k)) return 'busy';
   if (score.scan?.lines?.[k]?.by === 'claude' && !lineEmpty(k)) return 'check';
   return readState?.ready && readable(k) ? 'offer' : '';
 }
@@ -3277,7 +3277,8 @@ function openScanMenu(btn) {
   if (add) html += item('toggle', scanHidden ? 'Show the scan' : 'Hide the scan', scanHidden ? 'Above the notes' : 'For more room')
     + `<div class="sm-head">Add pages</div>`;
   html += item('upload', 'Upload', 'A photo or PDF')
-    + item('paste', 'Paste', 'A picture you copied');
+    + item('paste', 'Paste', 'A picture you copied')
+    + item('whatsapp', 'WhatsApp', 'Send a PDF from your phone');
   const el = document.createElement('div');
   el.className = 'popmenu scan-menu';
   el.setAttribute('role', 'menu');
@@ -3303,6 +3304,7 @@ function openScanMenu(btn) {
     if (act === 'paste') pasteScan(add);
     closeScanMenu();
     if (act === 'upload') importScan(add);
+    else if (act === 'whatsapp') listenOnWhatsApp(add);
     else if (act === 'toggle') {
       setScanHidden(!scanHidden);
       if (scanHidden) toast('Scan hidden. Tap Scan to show it again.', 3000);
@@ -3393,13 +3395,19 @@ function askIfPdf(add) {
 
 const fmtNumber = (n) => n.length === 11 && n[0] === '1' ? `+1 (${n.slice(1, 4)}) ${n.slice(4, 7)}-${n.slice(7)}` : `+${n}`;
 
-// Waits a minute for the PDF to come to agora's WhatsApp number. Signed in
-// with a linked phone, forwarding it is enough; otherwise the code goes
+// Waits two minutes for the PDF to come to agora's WhatsApp number. Signed
+// in with a linked phone, forwarding it is enough; otherwise the code goes
 // first (the button opens WhatsApp with it written), or as the PDF's caption.
-// The code coming starts the minute again, for the trip back to the PDF.
+// The code coming gives five minutes more, for the trip back to the PDF.
+// Signed in, the ticket names this score, and the server cuts and reads the
+// PDF when it comes, whether this page is still open or not (followJobs).
 async function listenOnWhatsApp(add) {
-  const ask = (path) => fetch(path, { method: 'POST', cache: 'no-store', redirect: 'manual', credentials: 'same-origin' })
-    .catch(() => null);
+  saveToLocal();      // this score, by its id, is where the PDF goes, even if the page closes now
+  const ask = (path) => fetch(path, {
+    method: 'POST', cache: 'no-store', redirect: 'manual', credentials: 'same-origin',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ doc: score.metadata?.id || '', mode: currentMode() }),
+  }).catch(() => null);
   let res = await ask('/api/admin/wa/ticket');
   if (!res || !res.ok) res = await ask('/api/wa/ticket');
   let t = null;
@@ -3415,7 +3423,7 @@ async function listenOnWhatsApp(add) {
       <li><b>Send the code.</b> <span class="wa-code">${esc(t.code.slice(0, 3))} ${esc(t.code.slice(3))}</span>
         <a class="header-btn accent wa-open" href="${esc(t.url)}" target="_blank" rel="noopener">Open WhatsApp with the code</a></li>
       <li><b>Share the PDF</b> to the same chat (${esc(fmtNumber(t.number))}). Its caption can carry the code instead.</li>
-      <li><b>Come back here.</b> It opens by itself.</li>
+      <li>${t.server ? '<b>That’s all.</b> Gorgon cuts it into lines and reads them, with this page open or not: come back to this score any time.' : '<b>Come back here.</b> It opens by itself.'}</li>
     </ol>
     ${linkedNote ? `<p class="share-note">${linkedNote}</p>` : ''}
     <div class="wa-wait"><span class="wa-dot"></span><span class="wa-status">Waiting for the PDF…</span><span class="wa-left"></span></div>
@@ -3450,7 +3458,15 @@ async function listenOnWhatsApp(add) {
       if (!st || done) return;
       if (st.expires_at) expires = st.expires_at;
       if (st.state === 'code') status.textContent = 'Code received. Now share the PDF…';
-      if (st.state === 'expired') return ended('The minute ran out before the PDF came.');
+      if (st.state === 'expired') return ended('The time ran out before the PDF came.');
+      if (st.state === 'job') {
+        status.textContent = `Got ${st.name || 'the PDF'}. Cutting it into lines…`;
+        done = true;
+        clearInterval(tick);
+        setTimeout(() => sheet.remove(), 1500);
+        followJobs();
+        return;
+      }
       if (st.state === 'arrived') {
         status.textContent = `Got ${st.name || 'the PDF'}. Opening…`;
         done = true;
@@ -3475,6 +3491,126 @@ async function listenOnWhatsApp(add) {
   new MutationObserver((_, o) => { if (!sheet.isConnected) { document.removeEventListener('visibilitychange', back); o.disconnect(); } })
     .observe(document.body, { childList: true });
 }
+
+// ----------------------------------------------------------------------------
+// A PDF sent on WhatsApp, signed in, is cut and read on the server
+// (lib/scanjobs.js), with this page open or not. Whenever its score is open,
+// here or on another device of the account, it takes what has been done:
+// the pages and their lines once all are cut, then each line's notes as they
+// are read, into lines still empty. Then the job is let go. A PDF the server
+// couldn't cut (typeset, not scanned) opens in the cutter here, as an
+// Upload would.
+// ----------------------------------------------------------------------------
+
+const JOBS_API = '/api/admin/scan-jobs';
+const JOB_STALE_MS = 10 * 60_000;      // nothing heard from it for this long: given up
+let jobsTimer = 0;
+let jobsBusy = false;
+const serverReading = new Set();       // lines of the open score being read there
+const jobSaid = new Map();             // job id -> the state last told
+
+async function followJobs() {
+  clearTimeout(jobsTimer);
+  if (viewOnly || jobsBusy) return;
+  const doc = score.metadata?.id;
+  if (!doc) return;
+  jobsBusy = true;
+  let again = false;
+  let changed = false;
+  try {
+    const res = await fetch(`${JOBS_API}?doc=${encodeURIComponent(doc)}`, { cache: 'no-store', redirect: 'manual', credentials: 'same-origin' }).catch(() => null);
+    if (!res || !res.ok) return;       // signed out, or nothing here
+    const { jobs = [] } = await res.json().catch(() => ({}));
+    if (score.metadata?.id !== doc) return;
+    const was = [...serverReading].join();
+    serverReading.clear();
+    for (const job of jobs) {
+      const r = await takeJob(job);
+      again ||= r.busy;
+      changed ||= r.changed;
+    }
+    if ([...serverReading].join() !== was) changed = true;
+  } finally {
+    jobsBusy = false;
+    if (changed) { reanalyze(); render(); }
+    if (again) jobsTimer = setTimeout(followJobs, 4000);
+  }
+}
+
+const dropJob = (id) => fetch(`${JOBS_API}/${encodeURIComponent(id)}`, { method: 'DELETE', credentials: 'same-origin', redirect: 'manual' }).catch(() => null);
+
+function sayJob(job, state, text, ms) {
+  if (jobSaid.get(job.id) === state) return;
+  jobSaid.set(job.id, state);
+  toast(text, ms);
+}
+
+// One job: what it has done, into the open score. { busy, changed }
+async function takeJob(job) {
+  const name = job.name || 'The PDF';
+  const stale = job.now - job.updated_at > JOB_STALE_MS;
+  if (job.state === 'failed') {
+    await dropJob(job.id);
+    toast(`${name}: ${job.error || 'could not be cut into lines'}.`, 6000);
+    return { busy: false, changed: false };
+  }
+  if (job.state === 'browser' || (job.state === 'cutting' && stale)) {
+    // Cut here, from the PDF kept in the account
+    await dropJob(job.id);
+    const got = await sourceFile({ id: job.source, name: job.name });
+    if (got) importScan(hasScan(), [new File([got.blob], got.name, { type: 'application/pdf' })]);
+    else toast(`${name} came, but couldn’t be opened. Send it again, or use Upload.`, 6000);
+    return { busy: false, changed: false };
+  }
+  if (job.state === 'cutting') {
+    sayJob(job, 'cutting', `${name} came. Cutting it into lines…`, 8000);
+    return { busy: true, changed: false };
+  }
+  let changed = false;
+  let mine = score.scan?.job?.id === job.id ? score.scan.job : null;
+  if (!mine) {
+    if (score.scan?.job) return { busy: true, changed: false };     // another first
+    // Its pages after any the score has, their lines laid over the score
+    const before = hasScan() ? cutsFromLines(score.scan) : [];
+    const pages = job.pages.map(p => ({ ...p, src: { id: job.source, name: job.name, size: job.size } }));
+    applyScan([...before, ...pages]);
+    mine = score.scan.job = { id: job.id, base: score.scan.lines.length - linesFromPages(pages).length, got: [] };
+    changed = true;
+  }
+  let reading = 0;
+  for (const l of job.lines) {
+    const k = mine.base + l.k;
+    if (l.state === 'waiting' || l.state === 'reading') { serverReading.add(k); reading++; continue; }
+    if (l.state !== 'read' || mine.got.includes(l.k)) continue;
+    mine.got.push(l.k);
+    if (!readable(k)) continue;
+    const els = (l.symbols || []).map(elementOf).filter(Boolean);
+    if (!els.length) continue;
+    insertRead(k, els);
+    score.scan.lines[k].read = l.symbols.map(x => [x.kind, x.neume, x.note, x.time, x.gorgon, x.quality, x.lyric, x.unsure ? 1 : 0]);
+    changed = true;
+  }
+  const busy = job.state !== 'done' && !stale;
+  if (busy) {
+    const of = job.lines.filter(l => l.state !== 'heading').length;
+    sayJob(job, 'reading', `Claude is reading ${of} line${of === 1 ? '' : 's'} of ${name}. They fill in as they come; you can leave and come back.`, 7000);
+    return { busy: true, changed };
+  }
+  delete score.scan.job;
+  await dropJob(job.id);
+  const read = job.lines.filter(l => l.state === 'read').length;
+  const capped = job.lines.some(l => l.state === 'capped');
+  const unsure = score.elements.filter(el => el.unsure).length;
+  if (reading === 0) {
+    toast(`Read ${read} line${read === 1 ? '' : 's'} of ${name}.`
+      + (unsure ? ` ${unsure} to check (tinted); Next on a note marks it checked.` : '')
+      + (capped ? ' This month’s reads ran out before the rest.' : '')
+      + (job.lines.some(l => l.state === 'failed') ? ' Some lines couldn’t be read: Read on each tries again.' : ''), 9000);
+  }
+  return { busy: false, changed: true };
+}
+
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') followJobs(); });
 
 // A picture pasted with the keyboard (⌘V) while nothing is being typed
 // goes in the same way
@@ -3541,6 +3677,8 @@ function openScore(next) {
   enterBlank(score.elements.length);
   refresh();
   saveToLocal();
+  serverReading.clear();
+  followJobs();
 }
 
 function newScore() {
@@ -3643,6 +3781,8 @@ async function init() {
   const accountReady = initAccount({ getScore: storableScore, openScore, newScore, toast, saveLocal: saveToLocal, previewImage, previewKey });
   const copyOf = new URLSearchParams(location.search).get('copy');
   if (copyOf) accountReady.then(() => openCopyOf(copyOf));
+  // A PDF sent on WhatsApp for this score, cut and read meanwhile
+  else accountReady.then(() => followJobs());
 }
 
 // ============================================================================
